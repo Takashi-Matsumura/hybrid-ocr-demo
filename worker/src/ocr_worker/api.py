@@ -11,7 +11,9 @@ import time
 from dataclasses import asdict
 from pathlib import Path
 
+import psutil
 from fastapi import FastAPI, HTTPException
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from rapidfuzz.distance import Levenshtein
@@ -26,6 +28,12 @@ from .vlmctl import loaded_gguf
 
 log = logging.getLogger("ocr_worker")
 app = FastAPI(title="hybrid-ocr worker")
+# DNS-rebinding guard: a page on another origin can resolve its own hostname to
+# 127.0.0.1, but cannot change the Host header it sends. Only loopback names pass.
+app.add_middleware(
+    TrustedHostMiddleware,
+    allowed_hosts=["127.0.0.1", "localhost", "[::1]"],
+)
 _local = threading.local()
 _jobs: queue.Queue[int] = queue.Queue()
 
@@ -51,10 +59,17 @@ def _worker() -> None:
 def _startup() -> None:
     con = db()
     # runs interrupted by a restart are marked failed, queued ones are re-enqueued
-    with store.tx(con):
-        con.execute(
-            "UPDATE runs SET status='failed', error='worker restarted' WHERE status='running'"
-        )
+    # a run is orphaned only if the process executing it is gone (the CLI may run one concurrently)
+    for r in con.execute(
+        "SELECT id, env_json FROM runs WHERE status='running'"
+    ).fetchall():
+        pid = json.loads(r["env_json"] or "{}").get("runner_pid")
+        if not pid or not psutil.pid_exists(pid):
+            with store.tx(con):
+                con.execute(
+                    "UPDATE runs SET status='failed', error='runner process exited' WHERE id=?",
+                    (r["id"],),
+                )
     for r in con.execute("SELECT id FROM runs WHERE status='queued' ORDER BY id"):
         _jobs.put(r["id"])
     threading.Thread(target=_worker, daemon=True).start()

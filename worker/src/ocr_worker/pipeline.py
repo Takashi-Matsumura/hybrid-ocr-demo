@@ -28,6 +28,7 @@ can be replayed exactly without calling the VLM again (see replay_hybrid).
 from __future__ import annotations
 
 import json
+import os
 import time
 import traceback
 from dataclasses import asdict, dataclass, field
@@ -86,10 +87,13 @@ def _line_conf(ln: dict, route_by: str) -> float | None:
     return ln.get("confidence")
 
 
+_OCR_ENGINES: dict = {}  # loaded once per process (model load is slow)
+
+
 def run_ocr(
-    con, engine_name: str, page: dict, img: Image.Image, _cache: dict = {}
-) -> tuple[list[dict], float, bool]:  # noqa: B006
-    eng = _cache.get(engine_name) or _cache.setdefault(
+    con, engine_name: str, page: dict, img: Image.Image
+) -> tuple[list[dict], float, bool]:
+    eng = _OCR_ENGINES.get(engine_name) or _OCR_ENGINES.setdefault(
         engine_name, make_ocr(engine_name)
     )
     img_sha = store.sha(Path(page["image_path"]).read_bytes())
@@ -258,8 +262,8 @@ def execute_run(con, run_id: int) -> None:
     cfg = RunConfig(**json.loads(run["config_json"]))
     with store.tx(con):
         con.execute(
-            "UPDATE runs SET status='running', started_at=? WHERE id=?",
-            (time.time(), run_id),
+            "UPDATE runs SET status='running', started_at=?, env_json=? WHERE id=?",
+            (time.time(), json.dumps({"runner_pid": os.getpid()}), run_id),
         )
     try:
         with MemWatch(cfg.vlm_port) as mw:
