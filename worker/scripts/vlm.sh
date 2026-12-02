@@ -17,6 +17,8 @@ PIDFILE="$STATE_DIR/vlm-$PORT.pid"
 MODELFILE="$STATE_DIR/vlm-$PORT.model"
 LOG="$STATE_DIR/vlm-$PORT.log"
 mkdir -p "$STATE_DIR"
+export PATH="$PATH:/usr/sbin:/sbin"
+command -v lsof >/dev/null || { echo "lsof not found; refusing to start without the port check" >&2; exit 2; }
 
 model_args() {
   case "$1" in

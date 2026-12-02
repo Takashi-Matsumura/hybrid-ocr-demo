@@ -16,6 +16,7 @@ dependencies = [
     "paddleocr>=3",
     "paddlepaddle>=3.3.1",
     "pillow>=13.0.0",
+    "rapidfuzz>=3.14.7",
     "rapidocr>=3.10.0",
     "uvicorn[standard]>=0.55.0",
 ]
