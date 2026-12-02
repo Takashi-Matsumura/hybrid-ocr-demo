@@ -51,6 +51,8 @@ def main() -> None:
         choices=["human", "prefer_vlm", "prefer_ocr", "vote"],
     )
     s.add_argument("--scope", default="routed", choices=["routed", "all"])
+    s.add_argument("--reread-mode", default="verify", choices=["verify", "blind"])
+    s.add_argument("--crop-min-height", type=int, default=0)
     s.add_argument("--limit", type=int)
     s.add_argument("--filter", help='JSON, e.g. {"kind":["clean"]}')
     s = sub.add_parser("eval")
@@ -74,6 +76,8 @@ def main() -> None:
             route_by=a.route_by,
             dispute=a.dispute,
             reread_scope=a.scope,
+            reread_mode=a.reread_mode,
+            crop_min_height=a.crop_min_height,
             limit=a.limit,
             page_filter=json.loads(a.filter) if a.filter else None,
         )

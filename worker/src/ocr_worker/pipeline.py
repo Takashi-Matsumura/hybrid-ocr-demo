@@ -38,7 +38,7 @@ from PIL import Image
 
 from . import store
 from .engines import VLMEngine, make_ocr
-from .engines.vlm import REREAD_SCHEMA, expand_bbox, reread_prompt
+from .engines.vlm import REREAD_MODES, prepare_crop, reread_spec
 from .evalkit import normalize, reading_order
 from .memwatch import MemWatch
 from .vlmctl import ensure_model
@@ -60,6 +60,8 @@ class RunConfig:
     reread_scope: str = "routed"  # routed | all (all => exact tau replay)
     agree_norm: str = "standard"
     max_len_ratio: float = 1.5
+    reread_mode: str = "verify"  # verify (candidate + context) | blind (crop only)
+    crop_min_height: int = 0  # upscale line crops shorter than this (px); 0 = off
     vlm_port: int = 8090
     auto_switch: bool = True
     limit: int | None = None  # first N pages (smoke runs)
@@ -73,6 +75,7 @@ class RunConfig:
         if self.method in "BC":
             assert len(self.vlm_models) >= 1
         assert self.route_by in ("line", "min_char")
+        assert self.reread_mode in REREAD_MODES
         assert self.vlm_port not in (8080, 8081)
 
 
@@ -122,9 +125,12 @@ def vlm_reread(
     line: dict,
     before: str | None,
     after: str | None,
+    mode: str = "verify",
+    min_height: int = 0,
 ) -> dict:
-    box = expand_bbox(tuple(line["bbox"]), img.width, img.height)
-    crop = img.crop(tuple(round(v) for v in box))
+    # verify + min_height=0 yields the same crop/prompt/schema (and key) as reread-v1
+    crop = prepare_crop(img, tuple(line["bbox"]), min_height)
+    prompt, schema = reread_spec(mode, line["text"], before, after)
     key = store.sha(
         "reread",
         PROMPT_VERSION,
@@ -132,15 +138,17 @@ def vlm_reread(
         gguf,
         crop.tobytes(),
         crop.size,
-        reread_prompt(line["text"], before, after),
-        REREAD_SCHEMA,
+        prompt,
+        schema,
     )
     row = con.execute(
         "SELECT result_json FROM vlm_cache WHERE key=?", (key,)
     ).fetchone()
     if row:
         return {**json.loads(row["result_json"]), "cached": True}
-    rr = vlm.reread(img, tuple(line["bbox"]), line["text"], before, after)
+    rr = vlm.reread(
+        img, tuple(line["bbox"]), line["text"], before, after, mode, min_height
+    )
     d = asdict(rr)
     with store.tx(con):
         con.execute(
@@ -396,7 +404,16 @@ def _execute(con, run_id: int, dataset_id: int, cfg: RunConfig, mw: MemWatch) ->
         mw.reset()
         for j, ln in enumerate(st["lines"]):
             if want_v1(ln):
-                r = vlm_reread(con, vlm1, gguf1, img, ln, *nb[j])
+                r = vlm_reread(
+                    con,
+                    vlm1,
+                    gguf1,
+                    img,
+                    ln,
+                    *nb[j],
+                    cfg.reread_mode,
+                    cfg.crop_min_height,
+                )
                 st["v1"][j] = r
                 if not r["cached"]:
                     st["t1"] += r["latency_ms"]
@@ -426,7 +443,16 @@ def _execute(con, run_id: int, dataset_id: int, cfg: RunConfig, mw: MemWatch) ->
                 nb = _neighbours(st["lines"])
                 mw.reset()
                 for j in idxs:
-                    r = vlm_reread(con, vlm2, gguf2, img, st["lines"][j], *nb[j])
+                    r = vlm_reread(
+                        con,
+                        vlm2,
+                        gguf2,
+                        img,
+                        st["lines"][j],
+                        *nb[j],
+                        cfg.reread_mode,
+                        cfg.crop_min_height,
+                    )
                     st["v2"][j] = r
                     if not r["cached"]:
                         st["t2"] += r["latency_ms"]
