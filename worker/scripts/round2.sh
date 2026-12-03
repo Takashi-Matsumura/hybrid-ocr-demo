@@ -3,6 +3,8 @@
 # so the VLM on :8090 is switched as few times as possible (one model at a time).
 #
 #   REREAD_MODE=verify CROP_MIN_H=48 scripts/round2.sh 2>&1 | tee data/round2.log
+#   Resume after an interruption (VLM answers are cached per line):
+#   SKIP_A=1 REREAD_MODE=verify CROP_MIN_H=48 scripts/round2.sh 2>&1 | tee -a data/round2.log
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -19,15 +21,19 @@ run() {
     | grep -E "^run |overall|vs OCR|peak RSS|Error|Traceback" || true
 }
 
-# --- OCR only, all pages (no VLM)
-run --method A --ocr rapid
-run --method A --ocr vision
-run --method A --ocr paddle
+# --- OCR only, all pages (no VLM). SKIP_A=1 skips these when resuming.
+if [[ "${SKIP_A:-0}" != 1 ]]; then
+  run --method A --ocr rapid
+  run --method A --ocr vision
+  run --method A --ocr paddle
+fi
 
-# --- Qwen3-VL
-run --method C --vlm qwen3-vl-8b --dispute prefer_vlm "${HY[@]}" --filter "$SUB"
-run --method C --vlm qwen3-vl-8b --dispute human "${HY[@]}" --filter "$SUB"   # same rereads (cache)
-run --method B --vlm qwen3-vl-8b --filter "$SUB"
+# --- Qwen3-VL. SKIP_QWEN=1 skips these when resuming.
+if [[ "${SKIP_QWEN:-0}" != 1 ]]; then
+  run --method C --vlm qwen3-vl-8b --dispute prefer_vlm "${HY[@]}" --filter "$SUB"
+  run --method C --vlm qwen3-vl-8b --dispute human "${HY[@]}" --filter "$SUB"   # same rereads (cache)
+  run --method B --vlm qwen3-vl-8b --filter "$SUB"
+fi
 
 # --- Gemma-4 (C), then D reuses Qwen + Gemma rereads from the cache
 run --method C --vlm gemma-4-12b --dispute prefer_vlm "${HY[@]}" --filter "$SUB"
