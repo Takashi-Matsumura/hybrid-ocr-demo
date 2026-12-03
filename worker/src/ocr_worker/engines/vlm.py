@@ -75,6 +75,44 @@ def reread_prompt(candidate: str, before: str | None, after: str | None) -> str:
     )
 
 
+BLIND_SCHEMA = {
+    "type": "object",
+    "properties": {"text": {"type": "string"}},
+    "required": ["text"],
+}
+
+REREAD_MODES = ("verify", "blind")
+
+
+def blind_prompt() -> str:
+    """No OCR candidate, no neighbour lines: the VLM reads the crop on its own."""
+    return (
+        "この画像は書類の1行を切り出したものです。"
+        "画像に書かれている文字列を、1文字も足したり省いたりせず、そのまま text に入れて JSON で返してください。"
+        "読めない文字があっても推測で補わないでください。"
+    )
+
+
+def reread_spec(
+    mode: str, candidate: str, before: str | None, after: str | None
+) -> tuple[str, dict]:
+    if mode == "verify":
+        return reread_prompt(candidate, before, after), REREAD_SCHEMA
+    if mode == "blind":
+        return blind_prompt(), BLIND_SCHEMA
+    raise ValueError(f"unknown reread mode {mode}")
+
+
+def prepare_crop(image: Image.Image, bbox: BBox, min_height: int = 0) -> Image.Image:
+    """Padded line crop; upscaled (LANCZOS) when shorter than ``min_height`` px."""
+    box = expand_bbox(bbox, image.width, image.height)
+    crop = image.crop(tuple(round(v) for v in box))
+    if min_height and crop.height < min_height:
+        k = min_height / crop.height
+        crop = crop.resize((round(crop.width * k), min_height), Image.LANCZOS)
+    return crop
+
+
 @dataclass
 class RereadResult:
     text: str
@@ -143,19 +181,21 @@ class VLMEngine:
         candidate: str,
         before: str | None = None,
         after: str | None = None,
+        mode: str = "verify",
+        min_height: int = 0,
     ) -> RereadResult:
-        box = expand_bbox(bbox, image.width, image.height)
-        crop = image.crop(tuple(round(v) for v in box))
+        crop = prepare_crop(image, bbox, min_height)
+        prompt, schema = reread_spec(mode, candidate, before, after)
         with Timer() as t:
             res = self._chat(
                 [
                     {"type": "image_url", "image_url": {"url": _data_url(crop)}},
-                    {"type": "text", "text": reread_prompt(candidate, before, after)},
+                    {"type": "text", "text": prompt},
                 ],
                 max_tokens=256,
                 response_format={
                     "type": "json_schema",
-                    "json_schema": {"name": "reread", "schema": REREAD_SCHEMA},
+                    "json_schema": {"name": "reread", "schema": schema},
                 },
                 logprobs=True,
             )
