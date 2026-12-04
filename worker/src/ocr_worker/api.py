@@ -115,7 +115,8 @@ def datasets() -> list[dict]:
 @app.get("/datasets/{ds_id}/pages")
 def dataset_pages(ds_id: int) -> list[dict]:
     rows = db().execute(
-        "SELECT id, page_key, width, height, doc_type, kind, level, gt_source FROM pages WHERE dataset_id=? ORDER BY id",
+        "SELECT id, page_key, width, height, doc_type, kind, level, gt_source, gt_updated_at,"
+        " json_array_length(gt_json, '$.lines') AS n_gt_lines FROM pages WHERE dataset_id=? ORDER BY id",
         (ds_id,),
     )
     return [dict(r) for r in rows]
@@ -178,6 +179,38 @@ def put_gt(page_id: int, body: GTBody) -> dict:
             ),
         )
     return {"ok": True}
+
+
+_draft_engines: dict[str, object] = {}
+_draft_lock = threading.Lock()
+
+
+@app.post("/pages/{page_id}/gt/draft")
+def gt_draft(page_id: int, engine: str = "vision") -> dict:
+    """OCR the page once to seed a GT draft. Nothing is saved; the UI edits and PUTs it."""
+    if engine not in OCR_ENGINES:
+        raise HTTPException(400, f"unknown engine: {engine}")
+    path = Path(page_image(page_id).path)  # same dataset-directory check as the image route
+    from PIL import Image
+
+    with _draft_lock:  # engines are not assumed to be thread-safe
+        eng = _draft_engines.get(engine) or _draft_engines.setdefault(
+            engine, OCR_ENGINES[engine]()
+        )
+        with Image.open(path) as im:
+            res = eng.read(im.convert("RGB"))
+    return {
+        "engine": engine,
+        "latency_ms": res.latency_ms,
+        "lines": [
+            {
+                "text": ln.text,
+                "bbox": [round(v, 1) for v in ln.bbox] if ln.bbox else None,
+                "confidence": ln.confidence,
+            }
+            for ln in res.lines
+        ],
+    }
 
 
 # ------------------------------------------------------------------ runs

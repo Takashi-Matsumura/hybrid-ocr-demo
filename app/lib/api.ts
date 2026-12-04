@@ -174,6 +174,25 @@ export interface ResultLine {
   ops_gt_ocr: Op[] | null;
 }
 
+export interface PageSummary {
+  id: number;
+  page_key: string;
+  width: number;
+  height: number;
+  doc_type: string | null;
+  kind: string | null;
+  level: number | null;
+  gt_source: string | null;
+  gt_updated_at: number | null;
+  n_gt_lines: number | null;
+}
+
+export interface DraftLine {
+  text: string;
+  bbox: number[] | null;
+  confidence: number | null;
+}
+
 export interface RunPage {
   page: PageInfo;
   lines: ResultLine[];
@@ -211,6 +230,13 @@ export const api = {
   runPage: (runId: number, pageId: number) => req<RunPage>(`/runs/${runId}/pages/${pageId}`),
   putGT: (pageId: number, lines: GTLine[]) =>
     req<{ ok: boolean }>(`/pages/${pageId}/gt`, { method: "PUT", body: JSON.stringify({ lines }) }),
+  datasetPages: (dsId: number) => req<PageSummary[]>(`/datasets/${dsId}/pages`),
+  page: (pageId: number) => req<PageInfo>(`/pages/${pageId}`),
+  gtDraft: (pageId: number, engine: string) =>
+    req<{ engine: string; latency_ms: number; lines: DraftLine[] }>(
+      `/pages/${pageId}/gt/draft?engine=${encodeURIComponent(engine)}`,
+      { method: "POST" },
+    ),
   imageUrl: (pageId: number) => `${BASE}/pages/${pageId}/image`,
 };
 
