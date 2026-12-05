@@ -68,6 +68,17 @@ CREATE TABLE IF NOT EXISTS vlm_cache (
   result_json TEXT NOT NULL,
   created_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS numeric_gt (
+  page_id INTEGER PRIMARY KEY REFERENCES pages(id),
+  items_json TEXT NOT NULL,        -- [{id, type, field, value, source, note, bbox, verified}]
+  updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS numeric_gt_human (
+  page_id INTEGER PRIMARY KEY REFERENCES pages(id),
+  items_json TEXT NOT NULL,        -- [{id, type, field, value, source, note, bbox}], entered by a person from scratch
+  done INTEGER NOT NULL DEFAULT 0, -- the person marked this page complete
+  updated_at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS evaluations (
   id INTEGER PRIMARY KEY,
   run_id INTEGER NOT NULL REFERENCES runs(id),
