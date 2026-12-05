@@ -116,7 +116,13 @@ def datasets() -> list[dict]:
 def dataset_pages(ds_id: int) -> list[dict]:
     rows = db().execute(
         "SELECT id, page_key, width, height, doc_type, kind, level, gt_source, gt_updated_at,"
-        " json_array_length(gt_json, '$.lines') AS n_gt_lines FROM pages WHERE dataset_id=? ORDER BY id",
+        " json_array_length(gt_json, '$.lines') AS n_gt_lines,"
+        " (SELECT json_array_length(items_json) FROM numeric_gt n WHERE n.page_id=pages.id) AS n_num,"
+        " (SELECT COUNT(*) FROM numeric_gt n, json_each(n.items_json) j WHERE n.page_id=pages.id"
+        "  AND json_extract(j.value, '$.verified')) AS n_num_verified,"
+        " (SELECT json_array_length(items_json) FROM numeric_gt_human h WHERE h.page_id=pages.id) AS n_hnum,"
+        " (SELECT done FROM numeric_gt_human h WHERE h.page_id=pages.id) AS hnum_done"
+        " FROM pages WHERE dataset_id=? ORDER BY id",
         (ds_id,),
     )
     return [dict(r) for r in rows]
@@ -177,6 +183,82 @@ def put_gt(page_id: int, body: GTBody) -> dict:
                 time.time(),
                 page_id,
             ),
+        )
+    return {"ok": True}
+
+
+class NumItem(BaseModel):
+    id: str
+    type: str
+    field: str = ""
+    value: str
+    source: str
+    note: str = ""
+    bbox: list[float] | None = None
+    verified: bool = False
+
+
+class NumBody(BaseModel):
+    items: list[NumItem]
+
+
+@app.get("/pages/{page_id}/numbers")
+def get_numbers(page_id: int) -> dict:
+    _page(page_id)
+    r = db().execute("SELECT items_json, updated_at FROM numeric_gt WHERE page_id=?", (page_id,)).fetchone()
+    return {"items": json.loads(r["items_json"]) if r else [], "updated_at": r["updated_at"] if r else None}
+
+
+@app.put("/pages/{page_id}/numbers")
+def put_numbers(page_id: int, body: NumBody) -> dict:
+    from .evalkit.numbers import SOURCES, TYPES
+
+    _page(page_id)
+    for it in body.items:
+        if it.type not in TYPES or it.source not in SOURCES:
+            raise HTTPException(400, f"bad type/source in item {it.id}")
+    con = db()
+    with store.tx(con):
+        con.execute(
+            "INSERT INTO numeric_gt(page_id, items_json, updated_at) VALUES(?,?,?)"
+            " ON CONFLICT(page_id) DO UPDATE SET items_json=excluded.items_json, updated_at=excluded.updated_at",
+            (page_id, json.dumps([it.model_dump() for it in body.items], ensure_ascii=False), time.time()),
+        )
+    return {"ok": True}
+
+
+class HumanNumBody(BaseModel):
+    items: list[NumItem]
+    done: bool = False
+
+
+@app.get("/pages/{page_id}/numbers/human")
+def get_human_numbers(page_id: int) -> dict:
+    _page(page_id)
+    r = db().execute("SELECT items_json, done, updated_at FROM numeric_gt_human WHERE page_id=?", (page_id,)).fetchone()
+    if not r:
+        return {"items": [], "done": False, "updated_at": None}
+    return {"items": json.loads(r["items_json"]), "done": bool(r["done"]), "updated_at": r["updated_at"]}
+
+
+@app.put("/pages/{page_id}/numbers/human")
+def put_human_numbers(page_id: int, body: HumanNumBody) -> dict:
+    from .evalkit.numbers import SOURCES, TYPES
+
+    _page(page_id)
+    for it in body.items:
+        if it.type not in TYPES or it.source not in SOURCES:
+            raise HTTPException(400, f"bad type/source in item {it.id}")
+        if not it.value.strip():
+            raise HTTPException(400, f"empty value in item {it.id}")
+    con = db()
+    with store.tx(con):
+        con.execute(
+            "INSERT INTO numeric_gt_human(page_id, items_json, done, updated_at) VALUES(?,?,?,?)"
+            " ON CONFLICT(page_id) DO UPDATE SET items_json=excluded.items_json, done=excluded.done,"
+            " updated_at=excluded.updated_at",
+            (page_id, json.dumps([it.model_dump(exclude={"verified"}) for it in body.items], ensure_ascii=False),
+             int(body.done), time.time()),
         )
     return {"ok": True}
 

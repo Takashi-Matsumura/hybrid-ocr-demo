@@ -109,7 +109,7 @@ def b_probe(b_lines: list[str], anchors: list[tuple[str, str]]) -> list[dict]:
             s = fuzz.partial_ratio(left, PUNCT.sub("", t))
             if s > best_score:
                 best, best_score = t, s
-        if best is None or best_score < 80:
+        if best is None or best_score < 90:  # 80 let a 3-char anchor match an unrelated line sharing 2 of its characters
             out.append({"anchor": left, "found": False, "extra": None, "line": best})
             continue
         t = PUNCT.sub("", best)

@@ -185,6 +185,24 @@ export interface PageSummary {
   gt_source: string | null;
   gt_updated_at: number | null;
   n_gt_lines: number | null;
+  n_num: number | null;
+  n_num_verified: number | null;
+  n_hnum: number | null;
+  hnum_done: number | null;
+}
+
+export type NumType = "amount" | "date" | "code" | "count" | "other";
+export type NumSource = "printed" | "handwritten" | "stamp";
+
+export interface NumItem {
+  id: string;
+  type: NumType;
+  field: string;
+  value: string;
+  source: NumSource;
+  note: string;
+  bbox: number[] | null;
+  verified: boolean;
 }
 
 export interface DraftLine {
@@ -237,6 +255,13 @@ export const api = {
       `/pages/${pageId}/gt/draft?engine=${encodeURIComponent(engine)}`,
       { method: "POST" },
     ),
+  numbers: (pageId: number) => req<{ items: NumItem[]; updated_at: number | null }>(`/pages/${pageId}/numbers`),
+  putNumbers: (pageId: number, items: NumItem[]) =>
+    req<{ ok: boolean }>(`/pages/${pageId}/numbers`, { method: "PUT", body: JSON.stringify({ items }) }),
+  humanNumbers: (pageId: number) =>
+    req<{ items: NumItem[]; done: boolean; updated_at: number | null }>(`/pages/${pageId}/numbers/human`),
+  putHumanNumbers: (pageId: number, items: NumItem[], done: boolean) =>
+    req<{ ok: boolean }>(`/pages/${pageId}/numbers/human`, { method: "PUT", body: JSON.stringify({ items, done }) }),
   imageUrl: (pageId: number) => `${BASE}/pages/${pageId}/image`,
 };
 
