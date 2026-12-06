@@ -7,7 +7,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type NumItem, type NumSource, type NumType, type PageInfo, type PageSummary } from "../../../../lib/api";
-import { Crop } from "../../../crop";
+import { Crop, scrollToBox } from "../../../crop";
 
 type Box = [number, number, number, number];
 
@@ -17,6 +17,7 @@ const TYPES: [NumType, string][] = [
   ["code", "番号・コード"],
   ["count", "件数"],
   ["other", "年度など"],
+  ["text", "文字"],
 ];
 const SOURCES: [NumSource, string, string][] = [
   ["printed", "印字", "1"],
@@ -52,6 +53,7 @@ export function EntryEditor({ dsId, pageId }: { dsId: number; pageId: number }) 
   const [drag, setDrag] = useState<Box | null>(null);
   const [showRules, setShowRules] = useState(true);
   const svgRef = useRef<SVGSVGElement>(null);
+  const paneRef = useRef<HTMLDivElement>(null);
   const valueRef = useRef<HTMLInputElement>(null);
 
   const load = useCallback(() => {
@@ -172,9 +174,11 @@ export function EntryEditor({ dsId, pageId }: { dsId: number; pageId: number }) 
     const [x, y] = toImage(e);
     setDrag([drag[0], drag[1], x, y]);
   }
-  function onUp() {
+  function onUp(e: React.PointerEvent) {
     if (!drag) return;
-    const b = [Math.min(drag[0], drag[2]), Math.min(drag[1], drag[3]), Math.max(drag[0], drag[2]), Math.max(drag[1], drag[3])];
+    // the end point comes from this event: the last pointermove may not have re-rendered yet
+    const [ex, ey] = toImage(e);
+    const b = [Math.min(drag[0], ex), Math.min(drag[1], ey), Math.max(drag[0], ex), Math.max(drag[1], ey)];
     setDrag(null);
     const box = b.map((v) => Math.round(v * 10) / 10);
     if (b[2] - b[0] < 3 || b[3] - b[1] < 3) {
@@ -196,6 +200,9 @@ export function EntryEditor({ dsId, pageId }: { dsId: number; pageId: number }) 
 
   function onValueKey(e: React.KeyboardEvent<HTMLInputElement>) {
     if (sel == null) return;
+    // Enter / Escape while an IME is composing confirm or cancel the conversion, not the item
+    // (keyCode 229 covers Safari, which fires keydown after compositionend)
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     if (e.key === "Enter") {
       e.preventDefault();
       finishItem();
@@ -302,7 +309,7 @@ export function EntryEditor({ dsId, pageId }: { dsId: number; pageId: number }) 
             ))}
             <span className="ml-auto text-[var(--text-secondary)]">枠: 青 = 入力済み、橙 = 選択中</span>
           </div>
-          <div className="max-h-[78vh] overflow-auto">
+          <div ref={paneRef} className="max-h-[78vh] overflow-auto">
             <div className="relative" style={{ width: `${zoom}%` }}>
               {/* eslint-disable-next-line @next/next/no-img-element -- local worker image, dimensions known */}
               <img src={api.imageUrl(page.id)} alt={page.page_key} className="block w-full select-none" draggable={false} />
@@ -470,6 +477,7 @@ export function EntryEditor({ dsId, pageId }: { dsId: number; pageId: number }) 
                     onClick={() => {
                       setSel(i);
                       setTypeTouched(true);
+                      scrollToBox(paneRef.current, page, it.bbox);
                     }}
                   >
                     <td className="num text-xs text-[var(--text-secondary)]">{i + 1}</td>

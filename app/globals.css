@@ -108,6 +108,22 @@ button.primary {
 button.primary:disabled {
   opacity: 0.4;
 }
+/* a plain action: looks pressable (raised, hover), unlike the flat ghost style used for toggles */
+button.secondary {
+  background: var(--surface-1);
+  border: 1px solid color-mix(in srgb, var(--text-primary) 28%, transparent);
+  box-shadow: 0 1px 1px color-mix(in srgb, var(--text-primary) 8%, transparent);
+  border-radius: 6px;
+  padding: 5px 12px;
+  font-size: 13px;
+}
+button.secondary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--text-primary) 6%, var(--surface-1));
+}
+button.secondary:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
 button.ghost {
   border: 1px solid var(--hairline);
   border-radius: 6px;

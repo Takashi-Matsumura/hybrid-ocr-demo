@@ -21,6 +21,7 @@ from rapidfuzz.distance import Levenshtein
 from . import store
 from .engines import OCR_ENGINES, VLM_MODELS
 from .evalkit import PROFILES, get_profile, match_lines_to_gt
+from .evalkit.dates import parse_date
 from .evalkit.page import match_lines_by_text
 from .pipeline import RunConfig, create_run, execute_run
 from .report import evaluate_run
@@ -261,6 +262,235 @@ def put_human_numbers(page_id: int, body: HumanNumBody) -> dict:
              int(body.done), time.time()),
         )
     return {"ok": True}
+
+
+# ------------------------------------------------------------------ form templates
+
+
+class TemplateField(BaseModel):
+    id: str
+    name: str = ""
+    type: str = "amount"
+    source: str = "printed"
+    bbox: list[float]
+    last: dict | None = None  # latest trial read {value, model, latency_ms, ok} kept with the template
+    options: list[str] | None = None  # choice fields: the options printed on the form, in order
+    era_default: str | None = None  # date fields: the era of a year printed without one (令和 … or 西暦)
+
+
+class TemplateBody(BaseModel):
+    name: str
+    ref_page_id: int
+    fields: list[TemplateField]
+
+
+def _check_fields(fields: list[TemplateField]) -> None:
+    from .engines.vlm import FIELD_KINDS, FIELD_SOURCES
+    from .evalkit.dates import DEFAULT_ERAS
+
+    for f in fields:
+        if f.type not in FIELD_KINDS or f.source not in FIELD_SOURCES or len(f.bbox) != 4:
+            raise HTTPException(400, f"bad field {f.id}")
+        if f.era_default is not None and f.era_default not in DEFAULT_ERAS:
+            raise HTTPException(400, f"unknown era in field {f.id}")
+        if f.last and len(str(f.last.get("fix") or "")) > 200:
+            raise HTTPException(400, f"corrected value too long in field {f.id}")
+        if f.options is not None and (len(f.options) > 30 or any(len(o) > 40 for o in f.options)):
+            raise HTTPException(400, f"too many or too long options in field {f.id}")
+
+
+def _template_row(r) -> dict:
+    d = dict(r)
+    d["fields"] = json.loads(d.pop("fields_json"))
+    return d
+
+
+def _gt_prefix(tid: int) -> str:
+    return f"tpl{tid}-"
+
+
+def _template_gt_items(t: dict) -> list[dict]:
+    """The GT items this template's judged fields give: ○ → the VLM's read, × → the value the person typed in."""
+
+    def gt_value(f: dict) -> str:
+        last = f.get("last") or {}
+        if last.get("ok") is True:
+            return (last.get("value") or "").strip()
+        if last.get("ok") is False:  # judged wrong: the value the person typed in
+            return (last.get("fix") or "").strip()
+        return ""
+
+    def gt_note(f: dict) -> str:
+        last, src = f["last"], f"テンプレート「{t['name']}」"
+        if last.get("ok") is True:
+            return f"{src}の VLM 読み取り（{last.get('model', '')}）を確認"
+        return f"{src}で人が入力（VLM {last.get('model', '')} の読み「{(last.get('value') or '').strip()}」は誤り）"
+
+    return [
+        {"id": _gt_prefix(t["id"]) + f["id"], "type": "text" if f["type"] == "choice" else f["type"], "field": f["name"],
+         "value": gt_value(f), "source": f["source"], "note": gt_note(f), "bbox": f["bbox"]}
+        for f in t["fields"]
+        if gt_value(f)
+    ]
+
+
+def _gt_key(it: dict) -> tuple:
+    return (it.get("id"), it.get("type"), it.get("field"), it.get("value"), it.get("source"))
+
+
+def _template_gt_status(t: dict, gt_items: list[dict]) -> dict:
+    """How the page's GT stands against this template: what it would take in, what is in, and whether they agree."""
+    want = _template_gt_items(t)
+    have = [it for it in gt_items if str(it.get("id", "")).startswith(_gt_prefix(t["id"]))]
+    return {"ready": len(want), "in_gt": len(have),
+            "synced": sorted(map(_gt_key, want)) == sorted(map(_gt_key, have))}
+
+
+@app.get("/templates")
+def list_templates() -> list[dict]:
+    rows = db().execute(
+        "SELECT t.*, p.page_key, p.dataset_id FROM form_templates t JOIN pages p ON p.id=t.ref_page_id ORDER BY t.id"
+    ).fetchall()
+    gt = {r["page_id"]: json.loads(r["items_json"])
+          for r in db().execute("SELECT page_id, items_json FROM numeric_gt_human").fetchall()}
+    out = []
+    for r in rows:
+        t = _template_row(r)
+        t["gt_status"] = _template_gt_status(t, gt.get(t["ref_page_id"], []))
+        out.append(t)
+    return out
+
+
+@app.get("/templates/{tid}")
+def get_template(tid: int) -> dict:
+    r = db().execute(
+        "SELECT t.*, p.page_key, p.dataset_id FROM form_templates t JOIN pages p ON p.id=t.ref_page_id WHERE t.id=?",
+        (tid,),
+    ).fetchone()
+    if not r:
+        raise HTTPException(404, "template not found")
+    return _template_row(r)
+
+
+@app.post("/templates")
+def create_template(body: TemplateBody) -> dict:
+    _page(body.ref_page_id)
+    _check_fields(body.fields)
+    con = db()
+    now = time.time()
+    with store.tx(con):
+        cur = con.execute(
+            "INSERT INTO form_templates(name, ref_page_id, fields_json, created_at, updated_at) VALUES(?,?,?,?,?)",
+            (body.name.strip() or "無題の帳票", body.ref_page_id,
+             json.dumps([f.model_dump() for f in body.fields], ensure_ascii=False), now, now),
+        )
+    return {"id": cur.lastrowid}
+
+
+@app.put("/templates/{tid}")
+def update_template(tid: int, body: TemplateBody) -> dict:
+    t = get_template(tid)
+    _check_fields(body.fields)
+    name = body.name.strip() or "無題の帳票"
+    fields = [f.model_dump() for f in body.fields]
+    con = db()
+    with store.tx(con):
+        con.execute(
+            "UPDATE form_templates SET name=?, fields_json=?, updated_at=? WHERE id=?",
+            (name, json.dumps(fields, ensure_ascii=False), time.time(), tid),
+        )
+        # saving also brings the page's GT in line with the judgements, so there is one button, not two
+        gt = _sync_template_gt(con, {**t, "name": name, "fields": fields})
+    return {"ok": True, "gt": gt}
+
+
+@app.post("/templates/{tid}/to-gt")
+def template_to_gt(tid: int) -> dict:
+    """Copy the judged fields (○: the VLM read, ×: the value typed in) into the reference page's person-entered numeric GT.
+
+    Items taken from this template are re-replaced on every call (ids tpl<tid>-<field id>);
+    items the person typed in themselves are kept. The page's done flag is left as it is.
+    """
+    t = get_template(tid)
+    con = db()
+    with store.tx(con):
+        return _sync_template_gt(con, t)
+
+
+def _sync_template_gt(con, t: dict) -> dict:
+    """Replace this template's items in its page's person-entered GT with what its judgements give now.
+
+    Items taken from this template carry ids tpl<tid>-<field id>; items typed in on the GT screen are kept.
+    The page's done flag is left as it is. Call inside a transaction.
+    """
+    pid = t["ref_page_id"]
+    prefix = _gt_prefix(t["id"])
+    new = _template_gt_items(t)
+    r = con.execute("SELECT items_json, done FROM numeric_gt_human WHERE page_id=?", (pid,)).fetchone()
+    old = json.loads(r["items_json"]) if r else []
+    kept = [it for it in old if not str(it.get("id", "")).startswith(prefix)]
+    con.execute(
+        "INSERT INTO numeric_gt_human(page_id, items_json, done, updated_at) VALUES(?,?,?,?)"
+        " ON CONFLICT(page_id) DO UPDATE SET items_json=excluded.items_json, updated_at=excluded.updated_at",
+        (pid, json.dumps(kept + new, ensure_ascii=False), int(r["done"]) if r else 0, time.time()),
+    )
+    return {"page_id": pid, "added": len(new), "replaced": len(old) - len(kept), "kept": len(kept),
+            "not_ok": len(t["fields"]) - len(new)}
+
+
+class DateBody(BaseModel):
+    value: str
+    era_default: str = "令和"
+
+
+@app.post("/dates/parse")
+def dates_parse(body: DateBody) -> dict:
+    """Calendar (和暦 / 西暦) and Gregorian date of a date as written; no VLM involved."""
+    from .evalkit.dates import DEFAULT_ERAS
+
+    if body.era_default not in DEFAULT_ERAS:
+        raise HTTPException(400, "unknown era")
+    return parse_date(body.value[:200], body.era_default).to_dict()
+
+
+class ExtractBody(BaseModel):
+    model: str = "qwen3-vl-8b"
+    field: TemplateField
+    auto: bool = False  # also propose the field's label, kind and source
+
+
+_vlm_lock = threading.Lock()
+
+
+@app.post("/pages/{page_id}/extract-field")
+def extract_field(page_id: int, body: ExtractBody) -> dict:
+    """Read one person-drawn field of a page with the VLM on :8090 (switching model if needed)."""
+    from PIL import Image
+
+    from .engines.vlm import VLMEngine, read_field
+    from .vlmctl import GGUF, ensure_model
+
+    if body.model not in GGUF:
+        raise HTTPException(400, f"unknown model {body.model}")
+    _check_fields([body.field])
+    if len(body.field.bbox) != 4 or body.field.bbox[2] - body.field.bbox[0] < 2 or body.field.bbox[3] - body.field.bbox[1] < 2:
+        raise HTTPException(400, "bbox too small")
+    p = _page(page_id)
+    if db().execute("SELECT 1 FROM runs WHERE status='running'").fetchone():
+        raise HTTPException(409, "an experiment run is using the VLM; try again after it finishes")
+    with _vlm_lock:
+        try:
+            ensure_model(body.model)
+        except Exception as e:  # server down or switch failed
+            raise HTTPException(503, f"VLM not available: {e}") from e
+        img = Image.open(p["image_path"]).convert("RGB")
+        f = body.field
+        r = read_field(VLMEngine(body.model), img, tuple(f.bbox), f.name, f.type, f.source, auto=body.auto, options=f.options)
+    kind = r.kind if body.auto and r.kind else f.type
+    date = parse_date(r.value, f.era_default or "令和").to_dict() if kind == "date" else None
+    return {"id": f.id, "value": r.value, "date": date, "latency_ms": r.latency_ms, "raw": r.raw, "model": body.model,
+            "label": r.label, "kind": r.kind, "source": r.source, "options": r.options, "auto": body.auto,
+            "struck": r.struck}
 
 
 _draft_engines: dict[str, object] = {}

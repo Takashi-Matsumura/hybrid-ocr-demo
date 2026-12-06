@@ -20,7 +20,7 @@ from dataclasses import dataclass
 
 from .page import reading_order
 
-TYPES = ("amount", "date", "code", "count", "other")
+TYPES = ("amount", "date", "code", "count", "other", "text")  # text: kept in GT, never scored
 SOURCES = ("printed", "handwritten", "stamp")
 MIN_LEN = 3
 
@@ -85,7 +85,7 @@ def score_page(items: list[dict], lines: list[dict]) -> list[ItemScore]:
         key = num_key(it["value"], it["type"])
         flavour = "alnum" if it["type"] == "code" else "digits"
         stream = streams[flavour]
-        scored = len(key) >= MIN_LEN
+        scored = len(key) >= MIN_LEN and it["type"] != "text"
         k = (flavour, key)
         have = stream.count(key) if key else 0
         found = have > used.get(k, 0)

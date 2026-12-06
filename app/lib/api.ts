@@ -191,8 +191,93 @@ export interface PageSummary {
   hnum_done: number | null;
 }
 
-export type NumType = "amount" | "date" | "code" | "count" | "other";
+export type NumType = "amount" | "date" | "code" | "count" | "other" | "text";
 export type NumSource = "printed" | "handwritten" | "stamp";
+
+export type VlmModel = "qwen3-vl-8b" | "gemma-4-12b" | "glm-ocr";
+
+export type FieldType = NumType | "text" | "choice";
+
+/** A date as written, resolved to its calendar (和暦 / 西暦) and the Gregorian date (worker evalkit/dates.py). */
+export interface ParsedDate {
+  calendar: "wareki" | "seireki" | "";
+  era: string | null;
+  era_written: boolean;
+  year: number | null;
+  month: number | null;
+  day: number | null;
+  fiscal: boolean;
+  iso: string | null;
+  warning: string | null;
+}
+export type EraDefault = "令和" | "平成" | "昭和" | "大正" | "西暦";
+
+export interface FieldGuess {
+  label: string | null;
+  kind: FieldType | null;
+  source: NumSource | null;
+}
+
+export interface TemplateField {
+  id: string;
+  name: string;
+  type: FieldType;
+  source: NumSource;
+  bbox: number[];
+  /** choice fields: the options printed on the form, in order */
+  options?: string[] | null;
+  /** date fields: the era of a year printed without one */
+  era_default?: EraDefault | null;
+  last?:
+    | ({
+        value: string;
+        model: VlmModel;
+        latency_ms: number;
+        ok: boolean | null;
+        auto?: boolean;
+        date?: ParsedDate | null;
+        struck?: string;
+        /** judged wrong (ok === false): the correct value the person typed in, taken into the GT */
+        fix?: string;
+      } & Partial<FieldGuess>)
+    | null;
+}
+
+/** What saving a template did to its page's GT: added = items from this template now in it,
+ * replaced = its earlier items taken out, kept = items typed in on the GT screen, not_ok = fields left out */
+export interface GtSync {
+  page_id: number;
+  added: number;
+  replaced: number;
+  kept: number;
+  not_ok: number;
+}
+
+export interface FormTemplate {
+  id: number;
+  name: string;
+  ref_page_id: number;
+  page_key: string;
+  dataset_id: number;
+  fields: TemplateField[];
+  /** list only: the page's GT against this template (ready = fields it would take in, in_gt = taken in, synced = same) */
+  gt_status?: { ready: number; in_gt: number; synced: boolean };
+  created_at: number;
+  updated_at: number;
+}
+
+export interface FieldRead extends FieldGuess {
+  id: string;
+  options: string[] | null;
+  date: ParsedDate | null;
+  value: string;
+  latency_ms: number;
+  raw: string;
+  model: VlmModel;
+  auto: boolean;
+  /** struck-through text the VLM left out of value (a handwritten correction) */
+  struck?: string;
+}
 
 export interface NumItem {
   id: string;
@@ -262,6 +347,20 @@ export const api = {
     req<{ items: NumItem[]; done: boolean; updated_at: number | null }>(`/pages/${pageId}/numbers/human`),
   putHumanNumbers: (pageId: number, items: NumItem[], done: boolean) =>
     req<{ ok: boolean }>(`/pages/${pageId}/numbers/human`, { method: "PUT", body: JSON.stringify({ items, done }) }),
+  templates: () => req<FormTemplate[]>("/templates"),
+  template: (id: number) => req<FormTemplate>(`/templates/${id}`),
+  createTemplate: (name: string, ref_page_id: number, fields: TemplateField[] = []) =>
+    req<{ id: number }>("/templates", { method: "POST", body: JSON.stringify({ name, ref_page_id, fields }) }),
+  updateTemplate: (id: number, name: string, ref_page_id: number, fields: TemplateField[]) =>
+    req<{ ok: boolean; gt: GtSync }>(`/templates/${id}`, {
+      method: "PUT",
+      body: JSON.stringify({ name, ref_page_id, fields }),
+    }),
+  templateToGt: (id: number) => req<GtSync>(`/templates/${id}/to-gt`, { method: "POST" }),
+  parseDate: (value: string, era_default: EraDefault) =>
+    req<ParsedDate>("/dates/parse", { method: "POST", body: JSON.stringify({ value, era_default }) }),
+  extractField: (pageId: number, model: VlmModel, field: TemplateField, auto = false) =>
+    req<FieldRead>(`/pages/${pageId}/extract-field`, { method: "POST", body: JSON.stringify({ model, field, auto }) }),
   imageUrl: (pageId: number) => `${BASE}/pages/${pageId}/image`,
 };
 
