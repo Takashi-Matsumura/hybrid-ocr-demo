@@ -23,6 +23,9 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
             <Link href="/gt" className="text-[var(--text-secondary)] hover:text-[var(--text-primary)]">
               正解の作成
             </Link>
+            <Link href="/templates" className="text-[var(--text-secondary)] hover:text-[var(--text-primary)]">
+              帳票テンプレート
+            </Link>
           </nav>
         </header>
         <main className="mx-auto w-full max-w-7xl flex-1 px-6 py-6">{children}</main>

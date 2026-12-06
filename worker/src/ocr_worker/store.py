@@ -79,6 +79,14 @@ CREATE TABLE IF NOT EXISTS numeric_gt_human (
   done INTEGER NOT NULL DEFAULT 0, -- the person marked this page complete
   updated_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS form_templates (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  ref_page_id INTEGER NOT NULL REFERENCES pages(id),
+  fields_json TEXT NOT NULL,       -- [{id, name, type, source, bbox (ref page px)}]
+  created_at REAL NOT NULL,
+  updated_at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS evaluations (
   id INTEGER PRIMARY KEY,
   run_id INTEGER NOT NULL REFERENCES runs(id),

@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type NumItem, type NumSource, type NumType, type PageInfo, type PageSummary } from "../../../../lib/api";
-import { Crop } from "../../../crop";
+import { Crop, scrollToBox } from "../../../crop";
 
 type Box = [number, number, number, number];
 
@@ -14,6 +14,7 @@ const TYPE_LABEL: Record<NumType, string> = {
   code: "番号・コード",
   count: "件数",
   other: "年度など",
+  text: "文字",
 };
 const SOURCE_LABEL: Record<NumSource, string> = { printed: "印字", handwritten: "手書き", stamp: "スタンプ" };
 
@@ -30,6 +31,7 @@ export function NumbersEditor({ dsId, pageId }: { dsId: number; pageId: number }
   const [drawMode, setDrawMode] = useState(false);
   const [drag, setDrag] = useState<Box | null>(null);
   const svgRef = useRef<SVGSVGElement>(null);
+  const paneRef = useRef<HTMLDivElement>(null);
   const rowRefs = useRef(new Map<string, HTMLTableRowElement>());
 
   const load = useCallback(() => {
@@ -132,9 +134,11 @@ export function NumbersEditor({ dsId, pageId }: { dsId: number; pageId: number }
     const [x, y] = toImage(e);
     setDrag([drag[0], drag[1], x, y]);
   }
-  function onUp() {
+  function onUp(e: React.PointerEvent) {
     if (!drag || sel == null) return setDrag(null);
-    const b = [Math.min(drag[0], drag[2]), Math.min(drag[1], drag[3]), Math.max(drag[0], drag[2]), Math.max(drag[1], drag[3])];
+    // the end point comes from this event: the last pointermove may not have re-rendered yet
+    const [ex, ey] = toImage(e);
+    const b = [Math.min(drag[0], ex), Math.min(drag[1], ey), Math.max(drag[0], ex), Math.max(drag[1], ey)];
     setDrag(null);
     if (b[2] - b[0] < 3 || b[3] - b[1] < 3) return;
     patch(sel, { bbox: b.map((v) => Math.round(v * 10) / 10) });
@@ -204,7 +208,7 @@ export function NumbersEditor({ dsId, pageId }: { dsId: number; pageId: number }
           <div className="mb-1 text-xs text-[var(--text-secondary)]">
             {drawMode && sel != null ? `項目 ${sel + 1} の範囲を画像上でドラッグしてください` : "枠をクリックすると項目を選べます。数字は項目番号です。"}
           </div>
-          <div className="max-h-[80vh] overflow-auto">
+          <div ref={paneRef} className="max-h-[80vh] overflow-auto">
             <div className="relative">
               {/* eslint-disable-next-line @next/next/no-img-element -- local worker image, dimensions known */}
               <img src={api.imageUrl(page.id)} alt={page.page_key} className="block w-full select-none" draggable={false} />
@@ -283,7 +287,10 @@ export function NumbersEditor({ dsId, pageId }: { dsId: number; pageId: number }
                     else rowRefs.current.delete(it.id);
                   }}
                   className={sel === i ? "bg-[var(--diff-good-bg)]" : ""}
-                  onClick={() => setSel(i)}
+                  onClick={() => {
+                    setSel(i);
+                    scrollToBox(paneRef.current, page, it.bbox);
+                  }}
                 >
                   <td className="num pt-2 text-xs text-[var(--text-secondary)]">{i + 1}</td>
                   <td className="w-[180px]">

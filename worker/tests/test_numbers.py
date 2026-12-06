@@ -53,3 +53,15 @@ def test_repeated_value_credits_printed_first():
              {"type": "date", "value": "令和7年2月20日", "source": "printed"}]
     sc = score_page(items, [L("令和7年2月20日", 0)])
     assert [x.found for x in sc] == [False, True]
+
+
+def test_text_items_are_kept_but_not_scored():
+    sc = score_page([{"type": "text", "value": "ABC123", "source": "printed"}], [L("ABC123", 0)])
+    assert not sc[0].scored
+
+
+def test_choice_options_are_cleaned():
+    from ocr_worker.engines.vlm import _clean_options
+
+    assert _clean_options([" A ", "B", "A", "", "なし", 3]) == ["A", "B", "3"]
+    assert _clean_options("A,B") == []
